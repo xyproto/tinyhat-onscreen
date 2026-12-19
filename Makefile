@@ -3,8 +3,8 @@ PKG_CONFIG ?= pkg-config
 WAYLAND_SCANNER ?= wayland-scanner
 PKGS = sdl3 wayland-client cairo xkbcommon
 CFLAGS ?= -O2
-CFLAGS += -std=gnu23 -Wall -Wextra $(shell $(PKG_CONFIG) --cflags $(PKGS))
-LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS))
+override CFLAGS += -std=gnu23 -Wall -Wextra $(shell $(PKG_CONFIG) --cflags $(PKGS))
+override LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS))
 XDG_SHELL = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 PROTOCOLS = wlr-layer-shell-unstable-v1 wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1 xdg-shell
 HEADERS = $(PROTOCOLS:%=%-protocol.h)
