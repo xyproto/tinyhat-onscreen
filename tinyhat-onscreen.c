@@ -68,14 +68,10 @@ enum {
 };
 
 static const item window_items[] = {
-    {"Maximize", "", WIN_MAXIMIZE},
-    {"Fullscreen", "", WIN_FULLSCREEN},
-    {"Tile right", "", WIN_TILE_RIGHT},
-    {"To next desktop", "", WIN_NEXT},
-    {"Close", "", WIN_CLOSE},
-    {"To previous desktop", "", WIN_PREV},
-    {"Tile left", "", WIN_TILE_LEFT},
-    {"Title bars", "", WIN_TITLEBARS}};
+    {"Maximize", "", WIN_MAXIMIZE},     {"Fullscreen", "", WIN_FULLSCREEN},
+    {"Tile right", "", WIN_TILE_RIGHT}, {"To next desktop", "", WIN_NEXT},
+    {"Close", "", WIN_CLOSE},           {"To previous desktop", "", WIN_PREV},
+    {"Tile left", "", WIN_TILE_LEFT},   {"Title bars", "", WIN_TITLEBARS}};
 
 static const keydef row_game[] = {{ACT_BACK, 4}, {ACT_CLOSE, 4}};
 static const keydef row0[] = {
