@@ -19,6 +19,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -27,7 +28,18 @@
 
 enum { IDLE, MENU, KEYS };
 enum { RA, RB, RX, RY, NROLES };
-enum { ACT_BACK = -1, ACT_CLOSE = -2 };
+enum {
+  ACT_BACK = -1,
+  ACT_CLOSE = -2,
+  ACT_CTRLSPACE = -3,
+  ACT_CTRLSPACE2 = -4,
+  ACT_LAYOUT = -5,
+  ACT_BREAK = -6,
+  LATCH_CTRL = -7,
+  LATCH_CBM = -8
+};
+
+#define SYM(c) (0x1000 + (c))
 
 #define MAXPADS 8
 #define MAXITEMS 8
@@ -50,6 +62,11 @@ typedef struct {
   int code;
   float w;
 } keydef;
+
+typedef struct {
+  const keydef *keys;
+  int n;
+} rowdef;
 
 typedef struct {
   char name[128];
@@ -78,6 +95,17 @@ static const item window_items[] = {{"Maximize", "", WIN_MAXIMIZE},
                                     {"Title bars", "", WIN_TITLEBARS}};
 
 static const keydef row_game[] = {{ACT_BACK, 4}, {ACT_CLOSE, 4}};
+static const keydef row_sym[] = {
+    {SYM('@'), 0.78},  {SYM('"'), 0.78}, {SYM('#'), 0.78}, {SYM('$'), 0.78},
+    {SYM('%'), 0.78},  {SYM('&'), 0.78}, {SYM('*'), 0.78}, {SYM('|'), 0.78},
+    {SYM('\\'), 0.78}, {SYM('~'), 0.78}, {SYM('^'), 0.78}, {SYM('`'), 0.78},
+    {SYM('('), 0.78},  {SYM(')'), 0.78}, {SYM('['), 0.78}, {SYM(']'), 0.78},
+    {SYM('{'), 0.78},  {SYM('}'), 0.78}, {SYM('<'), 0.78}, {SYM('>'), 0.78}};
+static const keydef row_c64[] = {
+    {KEY_ESC, 1.4},      {KEY_PAGEUP, 1.4}, {KEY_HOME, 1.4},  {KEY_INSERT, 1.1},
+    {LATCH_CBM, 1},      {LATCH_CTRL, 1.1}, {SYM('\\'), 0.9}, {KEY_END, 0.9},
+    {KEY_PAGEDOWN, 0.9}, {KEY_F1, 0.9},     {KEY_F3, 0.9},    {KEY_F5, 0.9},
+    {KEY_F7, 0.9}};
 static const keydef row0[] = {
     {KEY_ESC, 1},   {KEY_1, 1},          {KEY_2, 1}, {KEY_3, 1},
     {KEY_4, 1},     {KEY_5, 1},          {KEY_6, 1}, {KEY_7, 1},
@@ -98,17 +126,55 @@ static const keydef row3[] = {
     {KEY_LEFTSHIFT, 1.4}, {KEY_102ND, 1}, {KEY_Z, 1},   {KEY_X, 1},
     {KEY_C, 1},           {KEY_V, 1},     {KEY_B, 1},   {KEY_N, 1},
     {KEY_M, 1},           {KEY_COMMA, 1}, {KEY_DOT, 1}, {KEY_SLASH, 1}};
-static const keydef row4[] = {
-    {KEY_SPACE, 6}, {KEY_LEFT, 1}, {KEY_UP, 1}, {KEY_DOWN, 1}, {KEY_RIGHT, 1}};
+static const keydef row4[] = {{ACT_LAYOUT, 2.6}, {KEY_SPACE, 6},
+                              {KEY_LEFT, 1},     {KEY_UP, 1},
+                              {KEY_DOWN, 1},     {KEY_RIGHT, 1}};
+static const keydef row4_prog[] = {{ACT_LAYOUT, 2.6}, {ACT_CTRLSPACE, 2.4},
+                                   {KEY_SPACE, 3.6},  {ACT_CTRLSPACE2, 2.6},
+                                   {KEY_LEFT, 1},     {KEY_UP, 1},
+                                   {KEY_DOWN, 1},     {KEY_RIGHT, 1}};
+static const keydef row_zx0[] = {{KEY_1, 1}, {KEY_2, 1}, {KEY_3, 1}, {KEY_4, 1},
+                                 {KEY_5, 1}, {KEY_6, 1}, {KEY_7, 1}, {KEY_8, 1},
+                                 {KEY_9, 1}, {KEY_0, 1}};
+static const keydef row_zx1[] = {{KEY_Q, 1}, {KEY_W, 1}, {KEY_E, 1}, {KEY_R, 1},
+                                 {KEY_T, 1}, {KEY_Y, 1}, {KEY_U, 1}, {KEY_I, 1},
+                                 {KEY_O, 1}, {KEY_P, 1}};
+static const keydef row_zx2[] = {
+    {KEY_A, 1}, {KEY_S, 1}, {KEY_D, 1}, {KEY_F, 1}, {KEY_G, 1},
+    {KEY_H, 1}, {KEY_J, 1}, {KEY_K, 1}, {KEY_L, 1}, {KEY_ENTER, 1.6}};
+static const keydef row_zx3[] = {
+    {KEY_LEFTSHIFT, 1.9}, {KEY_Z, 1}, {KEY_X, 1}, {KEY_C, 1},       {KEY_V, 1},
+    {KEY_B, 1},           {KEY_N, 1}, {KEY_M, 1}, {LATCH_CTRL, 1.9}};
+static const keydef row_zx4[] = {
+    {ACT_LAYOUT, 2.6}, {KEY_ESC, 1.2},       {KEY_TAB, 1.4}, {KEY_SPACE, 3.4},
+    {ACT_BREAK, 1.4},  {KEY_BACKSPACE, 1.4}, {KEY_LEFT, 1},  {KEY_UP, 1},
+    {KEY_DOWN, 1},     {KEY_RIGHT, 1}};
+
+#define ROW(r) {r, SDL_arraysize(r)}
+static const rowdef rows_normal[] = {ROW(row_game), ROW(row0), ROW(row1),
+                                     ROW(row2),     ROW(row3), ROW(row4)};
+static const rowdef rows_prog[] = {ROW(row_game), ROW(row_sym), ROW(row0),
+                                   ROW(row1),     ROW(row2),    ROW(row3),
+                                   ROW(row4_prog)};
+static const rowdef rows_c64[] = {ROW(row_game), ROW(row_c64), ROW(row0),
+                                  ROW(row1),     ROW(row2),    ROW(row3),
+                                  ROW(row4)};
+static const rowdef rows_zx[] = {ROW(row_game), ROW(row_zx0), ROW(row_zx1),
+                                 ROW(row_zx2),  ROW(row_zx3), ROW(row_zx4)};
 
 static const struct {
-  const keydef *keys;
+  const char *id, *name;
+  const rowdef *rows;
   int n;
-} all_rows[] = {
-    {row_game, SDL_arraysize(row_game)}, {row0, SDL_arraysize(row0)},
-    {row1, SDL_arraysize(row1)},         {row2, SDL_arraysize(row2)},
-    {row3, SDL_arraysize(row3)},         {row4, SDL_arraysize(row4)},
+} layouts[] = {
+    {"normal", "Normal", rows_normal, SDL_arraysize(rows_normal)},
+    {"programming", "Programming", rows_prog, SDL_arraysize(rows_prog)},
+    {"c64", "C64", rows_c64, SDL_arraysize(rows_c64)},
+    {"zx", "ZX Spectrum", rows_zx, SDL_arraysize(rows_zx)},
 };
+static int layout;
+
+static void layout_load(void);
 
 static const char *default_items[] = {
     "tinysurf",         "tinyhat-dosbox", "tinyhat-play",  "tinyhat-mgba",
@@ -129,7 +195,7 @@ static struct wl_surface *surface;
 static struct zwlr_layer_surface_v1 *layer_surface;
 static int surf_w, surf_h, surf_scale = 1, configured;
 
-static int mode = IDLE, game_keys, shift_latched;
+static int mode = IDLE, game_keys, shift_latched, ctrl_latched, cbm_latched;
 static int key_row, key_col;
 static item items[MAXITEMS];
 static int nitems, menu_sel = -1, window_menu;
@@ -173,9 +239,11 @@ static uint64_t now_ms(void) {
 
 static int row_first(void) { return game_keys ? 0 : 1; }
 
-static int nrows(void) { return (int)SDL_arraysize(all_rows) - row_first(); }
+static int nrows(void) { return layouts[layout].n - row_first(); }
 
-static const keydef *key_at(int r, int c) { return &all_rows[r].keys[c]; }
+static const keydef *key_at(int r, int c) {
+  return &layouts[layout].rows[r].keys[c];
+}
 
 static void keymap_load(void) {
   char path[512], line[128] = "";
@@ -212,13 +280,52 @@ static void keymap_load(void) {
   }
 }
 
-static void key_label(int code, char *out, size_t size) {
+static void key_label(const keydef *k, char *out, size_t size) {
+  int code = k->code;
+  static const struct {
+    int layout, code;
+    const char *label;
+  } names[] = {{2, KEY_ESC, "Run/Stop"},
+               {2, KEY_PAGEUP, "Restore"},
+               {2, KEY_HOME, "Clr/Home"},
+               {2, KEY_INSERT, "Inst"},
+               {2, LATCH_CBM, "C="},
+               {2, LATCH_CTRL, "Ctrl"},
+               {2, SYM('\\'), "£"},
+               {2, KEY_END, "←"},
+               {2, KEY_PAGEDOWN, "↑"},
+               {2, KEY_F1, "F1"},
+               {2, KEY_F3, "F3"},
+               {2, KEY_F5, "F5"},
+               {2, KEY_F7, "F7"},
+               {3, KEY_LEFTSHIFT, "Caps Shift"},
+               {3, LATCH_CTRL, "Symbol Shift"},
+               {3, KEY_ESC, "Edit"},
+               {3, KEY_TAB, "Extend"},
+               {3, KEY_BACKSPACE, "Delete"}};
+  for (size_t i = 0; i < SDL_arraysize(names); i++)
+    if (names[i].layout == layout && names[i].code == code) {
+      snprintf(out, size, "%s", names[i].label);
+      return;
+    }
   switch (code) {
+  case ACT_LAYOUT:
+    snprintf(out, size, "⌨ %s", layouts[layout].name);
+    return;
+  case ACT_BREAK:
+    snprintf(out, size, "Break");
+    return;
   case ACT_BACK:
     snprintf(out, size, "Back to game");
     return;
   case ACT_CLOSE:
     snprintf(out, size, "Close game");
+    return;
+  case ACT_CTRLSPACE:
+    snprintf(out, size, "Ctrl+Space");
+    return;
+  case ACT_CTRLSPACE2:
+    snprintf(out, size, "2× Ctrl+Space");
     return;
   case KEY_ESC:
     snprintf(out, size, "Esc");
@@ -249,6 +356,10 @@ static void key_label(int code, char *out, size_t size) {
     return;
   case KEY_RIGHT:
     snprintf(out, size, "→");
+    return;
+  }
+  if (code >= SYM(0)) {
+    snprintf(out, size, "%c", code - SYM(0));
     return;
   }
   out[0] = '\0';
@@ -375,7 +486,7 @@ static double key_unit(void) {
 
 static double row_width(int r, double unit) {
   double w = 0;
-  for (int c = 0; c < all_rows[r].n; c++)
+  for (int c = 0; c < layouts[layout].rows[r].n; c++)
     w += key_at(r, c)->w * unit;
   return w;
 }
@@ -395,23 +506,34 @@ static void draw_keys(cairo_t *cr) {
   for (int i = 0; i < nrows(); i++) {
     int r = row_first() + i;
     double y = PAD_EDGE + i * (CAP_H + CAP_GAP);
-    for (int c = 0; c < all_rows[r].n; c++) {
+    for (int c = 0; c < layouts[layout].rows[r].n; c++) {
       const keydef *k = key_at(r, c);
       double x = key_x(r, c, unit), w = k->w * unit - CAP_GAP;
       rounded(cr, x + CAP_GAP / 2.0, y, w, CAP_H, 8);
       int on = r == key_row && c == key_col;
       if (on)
         cairo_set_source_rgba(cr, 0.86, 0.24, 0.31, 0.95);
-      else if (k->code == KEY_LEFTSHIFT && shift_latched)
+      else if ((k->code == KEY_LEFTSHIFT && shift_latched) ||
+               (k->code == LATCH_CTRL && ctrl_latched) ||
+               (k->code == LATCH_CBM && cbm_latched))
         cairo_set_source_rgba(cr, 1, 1, 1, 0.35);
       else
         cairo_set_source_rgba(cr, 1, 1, 1, k->code < 0 ? 0.24 : 0.15);
       cairo_fill(cr);
       char label[64];
-      key_label(k->code, label, sizeof label);
+      key_label(k, label, sizeof label);
       cairo_set_source_rgba(cr, 1, 1, 1, 1);
-      text_centered(cr, label, x + CAP_GAP / 2.0 + w / 2, y + CAP_H / 2.0,
-                    strlen(label) > 4 ? 13 : 17, k->code < 0);
+      double size = strlen(label) > 4 ? 13 : 17;
+      cairo_text_extents_t e;
+      cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+                             k->code < 0 ? CAIRO_FONT_WEIGHT_BOLD
+                                         : CAIRO_FONT_WEIGHT_NORMAL);
+      cairo_set_font_size(cr, size);
+      cairo_text_extents(cr, label, &e);
+      if (e.width > w - 8)
+        size = size * (w - 8) / e.width;
+      text_centered(cr, label, x + CAP_GAP / 2.0 + w / 2, y + CAP_H / 2.0, size,
+                    k->code < 0);
     }
   }
 }
@@ -529,7 +651,7 @@ static void close_overlay(void) {
   surface = NULL;
   configured = 0;
   mode = IDLE;
-  shift_latched = 0;
+  shift_latched = ctrl_latched = cbm_latched = 0;
   repeat_dir = -1;
 }
 
@@ -566,7 +688,8 @@ static void open_overlay(int m) {
 static void open_keys(int in_game) {
   game_keys = in_game;
   keymap_load();
-  key_row = row_first() + (in_game ? 0 : 2);
+  layout_load();
+  key_row = row_first() + (in_game ? 0 : layouts[layout].n > 6 ? 3 : 2);
   key_col = in_game ? 0 : 1;
   open_overlay(KEYS);
 }
@@ -700,6 +823,106 @@ static void tap_key(int code, int shifted) {
     send_key(KEY_LEFTSHIFT, 0);
 }
 
+static int find_sym(xkb_keysym_t want, xkb_keycode_t *code,
+                    xkb_mod_mask_t *mask) {
+  xkb_keycode_t lo = xkb_keymap_min_keycode(keymap),
+                hi = xkb_keymap_max_keycode(keymap);
+  for (xkb_level_index_t level = 0; level < 4; level++)
+    for (xkb_keycode_t kc = lo < 8 ? 8 : lo; kc <= hi; kc++) {
+      const xkb_keysym_t *syms;
+      if (level < xkb_keymap_num_levels_for_key(keymap, kc, 0) &&
+          xkb_keymap_key_get_syms_by_level(keymap, kc, 0, level, &syms) == 1 &&
+          syms[0] == want &&
+          xkb_keymap_key_get_mods_for_level(keymap, kc, 0, level, mask, 1) ==
+              1) {
+        *code = kc;
+        return 1;
+      }
+    }
+  return 0;
+}
+
+static void send_with_mods(xkb_keycode_t kc, xkb_mod_mask_t mask) {
+  xkb_mod_mask_t locked =
+      xkb_state_serialize_mods(kstate, XKB_STATE_MODS_LOCKED);
+  uint32_t t = (uint32_t)now_ms();
+  zwp_virtual_keyboard_v1_modifiers(vkeyboard, mask, 0, locked, 0);
+  zwp_virtual_keyboard_v1_key(vkeyboard, t, kc - 8,
+                              WL_KEYBOARD_KEY_STATE_PRESSED);
+  zwp_virtual_keyboard_v1_key(vkeyboard, t, kc - 8,
+                              WL_KEYBOARD_KEY_STATE_RELEASED);
+  zwp_virtual_keyboard_v1_modifiers(
+      vkeyboard, xkb_state_serialize_mods(kstate, XKB_STATE_MODS_DEPRESSED),
+      xkb_state_serialize_mods(kstate, XKB_STATE_MODS_LATCHED), locked,
+      xkb_state_serialize_layout(kstate, XKB_STATE_LAYOUT_EFFECTIVE));
+}
+
+static void type_symbol(int c) {
+  static const struct {
+    int c;
+    xkb_keysym_t dead;
+  } deadkeys[] = {{'~', XKB_KEY_dead_tilde},
+                  {'^', XKB_KEY_dead_circumflex},
+                  {'`', XKB_KEY_dead_grave},
+                  {'\'', XKB_KEY_dead_acute},
+                  {'"', XKB_KEY_dead_diaeresis}};
+  xkb_keycode_t kc, sp;
+  xkb_mod_mask_t mask, spmask;
+  if (!vkeyboard || !keymap || !kstate)
+    return;
+  if (find_sym(xkb_utf32_to_keysym((uint32_t)c), &kc, &mask)) {
+    send_with_mods(kc, mask);
+    return;
+  }
+  for (size_t i = 0; i < SDL_arraysize(deadkeys); i++)
+    if (deadkeys[i].c == c && find_sym(deadkeys[i].dead, &kc, &mask) &&
+        find_sym(XKB_KEY_space, &sp, &spmask)) {
+      send_with_mods(kc, mask);
+      send_with_mods(sp, spmask);
+      return;
+    }
+}
+
+static void layout_path(char *path, size_t size) {
+  const char *cfg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+  if (cfg && *cfg)
+    snprintf(path, size, "%s/tinyhat/onscreen-layout", cfg);
+  else
+    snprintf(path, size, "%s/.config/tinyhat/onscreen-layout",
+             home ? home : "");
+}
+
+static void layout_load(void) {
+  char path[512], line[64] = "";
+  layout_path(path, sizeof path);
+  FILE *f = fopen(path, "r");
+  if (!f)
+    return;
+  if (!fgets(line, sizeof line, f))
+    line[0] = '\0';
+  fclose(f);
+  line[strcspn(line, "\r\n")] = '\0';
+  for (int i = 0; i < (int)SDL_arraysize(layouts); i++)
+    if (!strcmp(line, layouts[i].id))
+      layout = i;
+}
+
+static void layout_save(void) {
+  char path[512];
+  layout_path(path, sizeof path);
+  char *slash = strrchr(path, '/');
+  if (slash) {
+    *slash = '\0';
+    mkdir(path, 0755);
+    *slash = '/';
+  }
+  FILE *f = fopen(path, "w");
+  if (f) {
+    fprintf(f, "%s\n", layouts[layout].id);
+    fclose(f);
+  }
+}
+
 static void hotkey(int m1, int m2, int m3, int code) {
   int mods[] = {m1, m2, m3};
   for (int i = 0; i < 3; i++)
@@ -767,14 +990,50 @@ static void press_selected_key(void) {
   case ACT_CLOSE:
     close_game();
     return;
+  case ACT_CTRLSPACE2:
+    hotkey(KEY_LEFTCTRL, 0, 0, KEY_SPACE);
+    hotkey(KEY_LEFTCTRL, 0, 0, KEY_SPACE);
+    return;
+  case ACT_LAYOUT:
+    layout = (layout + 1) % (int)SDL_arraysize(layouts);
+    layout_save();
+    shift_latched = ctrl_latched = cbm_latched = 0;
+    key_row = layouts[layout].n - 1;
+    key_col = 0;
+    open_overlay(KEYS);
+    return;
+  case LATCH_CTRL:
+    ctrl_latched = !ctrl_latched;
+    draw();
+    return;
+  case LATCH_CBM:
+    cbm_latched = !cbm_latched;
+    draw();
+    return;
+  case ACT_CTRLSPACE:
+    hotkey(KEY_LEFTCTRL, 0, 0, KEY_SPACE);
+    return;
   case KEY_LEFTSHIFT:
     shift_latched = !shift_latched;
     draw();
     return;
   }
-  tap_key(k->code, shift_latched);
-  if (shift_latched) {
-    shift_latched = 0;
+  if (ctrl_latched)
+    send_key(KEY_LEFTCTRL, 1);
+  if (cbm_latched)
+    send_key(KEY_TAB, 1);
+  if (k->code == ACT_BREAK)
+    tap_key(KEY_SPACE, 1);
+  else if (k->code >= SYM(0))
+    type_symbol(k->code - SYM(0));
+  else
+    tap_key(k->code, shift_latched);
+  if (cbm_latched)
+    send_key(KEY_TAB, 0);
+  if (ctrl_latched)
+    send_key(KEY_LEFTCTRL, 0);
+  if (shift_latched || ctrl_latched || cbm_latched) {
+    shift_latched = ctrl_latched = cbm_latched = 0;
     draw();
   }
 }
@@ -784,14 +1043,14 @@ static void keys_move(int dir) {
   if (dir == 0 || dir == 1) {
     int r = key_row + (dir == 0 ? -1 : 1);
     if (r < row_first())
-      r = (int)SDL_arraysize(all_rows) - 1;
-    if (r >= (int)SDL_arraysize(all_rows))
+      r = layouts[layout].n - 1;
+    if (r >= layouts[layout].n)
       r = row_first();
     double cx =
         key_x(key_row, key_col, unit) + key_at(key_row, key_col)->w * unit / 2;
     int best = 0;
     double bestd = 1e9;
-    for (int c = 0; c < all_rows[r].n; c++) {
+    for (int c = 0; c < layouts[layout].rows[r].n; c++) {
       double d = fabs(key_x(r, c, unit) + key_at(r, c)->w * unit / 2 - cx);
       if (d < bestd) {
         bestd = d;
@@ -803,8 +1062,8 @@ static void keys_move(int dir) {
   } else {
     key_col += dir == 2 ? -1 : 1;
     if (key_col < 0)
-      key_col = all_rows[key_row].n - 1;
-    if (key_col >= all_rows[key_row].n)
+      key_col = layouts[layout].rows[key_row].n - 1;
+    if (key_col >= layouts[layout].rows[key_row].n)
       key_col = 0;
   }
   draw();
