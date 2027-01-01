@@ -2,5 +2,5 @@
 
 On screen menu and keyboard for Tiny Hat.
 
-* Version: 0.0.8
+* Version: 0.0.9
 * License: BSD-3
